@@ -43,6 +43,16 @@ jobs:
         with:
           node-version: "20"
           cache: ${{ steps.js.outputs.cache }}
+      # uv path: only when the repo commits a uv.lock (skipped otherwise).
+      - name: Set up uv (if uv.lock)
+        if: ${{ hashFiles('uv.lock') != '' }}
+        uses: astral-sh/setup-uv@v6
+      - name: Install Python dependencies (uv, locked)
+        if: ${{ hashFiles('uv.lock') != '' }}
+        run: |
+          uv sync --locked
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Repos without uv.lock keep the previous behaviour (pip install below).
       - name: Install dependencies
         # pyproject.toml is the canonical source (requirements*.txt is only a generated
         # export, and the standard proscribes it). Installing the project with its
@@ -59,7 +69,9 @@ jobs:
           # a tree fails on setuptools flat-layout auto-discovery ("Multiple top-level
           # packages discovered"), and the gate reports a regression that is really "this
           # repo was never installable". Only install when the project declares itself.
-          if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
+          if [ -f uv.lock ]; then
+            echo "::debug::uv.lock present - project installed by 'uv sync --locked'"
+          elif [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
             pip install -e ".[dev]" \
               || pip install -e ".[test,lint,typecheck]" \
               || pip install -e .
