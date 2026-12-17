@@ -31,14 +31,15 @@ pre-commit: ## Run pre-commit on all files
 	pre-commit run --all-files
 
 install-pre-commit: ## Install and configure git pre-commit hooks
-	pip install --quiet pre-commit
+	uv tool install pre-commit
 	pre-commit install
 	pre-commit autoupdate --bleeding-edge
 
 # ── Standard chrysa targets ───────────────────────────────────────────────────
 
-install: ## Install required tools (actionlint, pre-commit)
-	pip install --quiet pre-commit
+install: ## Install locked dev dependencies (uv) + tools (actionlint, pre-commit)
+	uv sync --no-build --locked
+	uv tool install pre-commit
 	which actionlint >/dev/null 2>&1 || go install github.com/rhysd/actionlint/cmd/actionlint@latest
 	pre-commit install
 
@@ -46,14 +47,14 @@ dev: ## No-op for composite actions repo
 	@echo "No dev server for composite actions — use validate to check actions"
 
 test: validate ## Validate actions (actionlint) + run the Python test suite
-	@pytest
+	@uv run --no-build --locked pytest
 
 docker-test: ## Validate GitHub Actions in Docker (CI-compatible)
 	docker run --rm -v $(PWD):/work -w /work golang:1.25-alpine sh -c \
 		"go install github.com/rhysd/actionlint/cmd/actionlint@latest && actionlint"
 
 test-cov: validate ## Run the Python test suite with coverage
-	@pytest --cov=notion_sync --cov=shortcut_sync --cov-report=term-missing
+	@uv run --no-build --locked pytest --cov=notion_sync --cov=shortcut_sync --cov-report=term-missing
 
 lint: validate ## Lint composite actions (alias → validate)
 
@@ -68,5 +69,8 @@ build: ## No-op — composite actions are deployed as YAML
 clean: ## Remove pre-commit caches
 	pre-commit clean 2>/dev/null || true
 
-.PHONY: ci
-ci: lint typecheck test  ## CI: run all checks (lint + typecheck + test)
+.PHONY: lock-check ci
+lock-check: ## Check uv.lock is up to date with pyproject.toml
+	uv lock --check
+
+ci: lock-check lint typecheck test  ## CI: run all checks (lint + typecheck + test)
