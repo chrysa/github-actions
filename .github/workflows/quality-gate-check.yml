@@ -52,7 +52,7 @@ jobs:
       - name: Install Python dependencies (uv, locked)
         if: ${{ hashFiles('uv.lock') != '' }}
         run: |
-          uv sync --locked
+          uv sync --locked --no-build
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       # Repos without uv.lock keep the previous behaviour (pip install below).
       - name: Install dependencies
