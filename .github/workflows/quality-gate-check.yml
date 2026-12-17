@@ -5,9 +5,9 @@ on:
   workflow_call:
 
 permissions:
-  checks: write
+  # Read-only: no step writes a check or a commit status, and `uv sync`/`make`
+  # run code from the PR, which must not get a token able to fake a green gate.
   contents: read
-  statuses: write
 
 concurrency:
   group: quality-gate-check-${{ github.ref }}
@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -43,6 +45,16 @@ jobs:
         with:
           node-version: "20"
           cache: ${{ steps.js.outputs.cache }}
+      # uv path: only when the repo commits a uv.lock (skipped otherwise).
+      - name: Set up uv (if uv.lock)
+        if: ${{ hashFiles('uv.lock') != '' }}
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install Python dependencies (uv, locked)
+        if: ${{ hashFiles('uv.lock') != '' }}
+        run: |
+          uv sync --locked --no-build
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Repos without uv.lock keep the previous behaviour (pip install below).
       - name: Install dependencies
         # pyproject.toml is the canonical source (requirements*.txt is only a generated
         # export, and the standard proscribes it). Installing the project with its
@@ -59,7 +71,9 @@ jobs:
           # a tree fails on setuptools flat-layout auto-discovery ("Multiple top-level
           # packages discovered"), and the gate reports a regression that is really "this
           # repo was never installable". Only install when the project declares itself.
-          if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
+          if [ -f uv.lock ]; then
+            echo "::debug::uv.lock present - project installed by 'uv sync --locked'"
+          elif [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
             pip install -e ".[dev]" \
               || pip install -e ".[test,lint,typecheck]" \
               || pip install -e .
