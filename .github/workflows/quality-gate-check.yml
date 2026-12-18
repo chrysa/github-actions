@@ -26,10 +26,14 @@ jobs:
       # the PR: a PR that deletes its own `.quality-gate.json` or `quality-gate-verify`
       # target must not switch its own gate off. It runs BEFORE the PR checkout, in an
       # empty workspace, so no PR-controlled path or symlink can steer it.
-      # Target revision: the PR's base commit; on push, the branch tip before the push
-      # (a merge that removes the config cannot skip its own run); in a merge queue, the
-      # queue's base commit. Anything else (a brand-new branch, workflow_dispatch, ...)
-      # reads the repository's default branch, never a commit the author controls.
+      # Target revision:
+      # - pull_request: the PR's base commit; merge_group: the queue's base commit;
+      # - push to the default branch, develop or main: the tip before the push, so a
+      #   merge that removes the config cannot skip its own run;
+      # - push to any other branch (a feature branch can drop the config in its own
+      #   history), a tag, a brand-new branch, workflow_dispatch, ...: the default
+      #   branch's tip, pinned at checkout; the enrolment step logs the SHA it read.
+      # Never a commit the author of the push controls. Undeterminable = fail closed.
       - name: Resolve the target-branch revision
         id: target
         env:
@@ -38,18 +42,26 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PUSH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           zero_sha=0000000000000000000000000000000000000000
           case "${EVENT_NAME}" in
             pull_request | pull_request_target) rev="${PR_BASE_SHA}" ;;
             merge_group) rev="${MERGE_GROUP_BASE_SHA}" ;;
-            push) rev="${PUSH_BEFORE}" ;;
+            push)
+              rev=""
+              case "${PUSH_REF}" in
+                "refs/heads/${DEFAULT_BRANCH}" | refs/heads/develop | refs/heads/main)
+                  # An empty "before" is abnormal on a push: keep a non-SHA so it fails closed.
+                  if [ "${PUSH_BEFORE}" != "${zero_sha}" ]; then
+                    rev="${PUSH_BEFORE:-missing}"
+                  fi
+                  ;;
+              esac
+              ;;
             *) rev="" ;;
           esac
-          if [ "${EVENT_NAME}" = push ] && [ "${rev}" = "${zero_sha}" ]; then
-            rev=""
-          fi
           if [ -z "${rev}" ] && [[ "${EVENT_NAME}" != pull_request* && "${EVENT_NAME}" != merge_group ]]; then
             if ! git check-ref-format "refs/heads/${DEFAULT_BRANCH}"; then
               echo "::error::No usable default branch: gate enrolment is unknown, failing closed."

@@ -25,7 +25,7 @@ ZERO_SHA = "0" * 40
 BASE_SHA = "a" * 40
 BEFORE_SHA = "b" * 40
 MERGE_BASE_SHA = "d" * 40
-DEFAULT_REF = "refs/heads/develop"
+DEFAULT_REF = "refs/heads/trunk"
 ENROLLED_IF = "steps.enrolment.outputs.enrolled == 'true'"
 
 _TOOLS_PRESENT = all(shutil.which(tool) for tool in ("bash", "git", "make"))
@@ -110,7 +110,8 @@ class TestTargetRevision:
             "PR_BASE_SHA": values.get("base", ""),
             "PUSH_BEFORE": values.get("before", ""),
             "MERGE_GROUP_BASE_SHA": values.get("merge_base", ""),
-            "DEFAULT_BRANCH": values.get("default", "develop"),
+            "DEFAULT_BRANCH": values.get("default", "trunk"),
+            "PUSH_REF": values.get("ref", ""),
         }
         return _run_step("target", tmp_path, env)
 
@@ -119,10 +120,17 @@ class TestTargetRevision:
         [
             ("pull_request", {"base": BASE_SHA}, BASE_SHA),
             ("pull_request_target", {"base": BASE_SHA}, BASE_SHA),
-            ("push", {"before": BEFORE_SHA}, BEFORE_SHA),
+            # Push to the default branch, develop or main: the tip before the push.
+            ("push", {"ref": "refs/heads/trunk", "before": BEFORE_SHA}, BEFORE_SHA),
+            ("push", {"ref": "refs/heads/develop", "before": BEFORE_SHA}, BEFORE_SHA),
+            ("push", {"ref": "refs/heads/main", "before": BEFORE_SHA}, BEFORE_SHA),
             ("merge_group", {"merge_base": MERGE_BASE_SHA}, MERGE_BASE_SHA),
-            # Brand-new branch: the default branch, never the pushed (author-controlled) commit.
-            ("push", {"before": ZERO_SHA}, DEFAULT_REF),
+            # A feature branch can drop the config in its own history: read the default branch.
+            ("push", {"ref": "refs/heads/feat/x", "before": BEFORE_SHA}, DEFAULT_REF),
+            ("push", {"ref": "refs/heads/develop-old", "before": BEFORE_SHA}, DEFAULT_REF),
+            ("push", {"ref": "refs/tags/v1.0.0", "before": BEFORE_SHA}, DEFAULT_REF),
+            # Brand-new protected branch: no "before", read the default branch.
+            ("push", {"ref": "refs/heads/develop", "before": ZERO_SHA}, DEFAULT_REF),
             ("push", {}, DEFAULT_REF),
             ("workflow_dispatch", {}, DEFAULT_REF),
         ],
@@ -142,7 +150,9 @@ class TestTargetRevision:
             ("pull_request", {"base": f"{BASE_SHA}\nrev=evil"}),
             ("pull_request_target", {"base": ""}),
             ("merge_group", {"merge_base": ""}),
-            ("push", {"before": "main"}),
+            ("push", {"ref": "refs/heads/develop", "before": "main"}),
+            ("push", {"ref": "refs/heads/develop", "before": ""}),
+            ("push", {"ref": "refs/heads/feat/x", "before": BEFORE_SHA, "default": ""}),
             ("push", {"before": ZERO_SHA, "default": ""}),
             ("workflow_dispatch", {"default": "bad..name"}),
             ("workflow_dispatch", {"default": "dev\nrev=evil"}),
