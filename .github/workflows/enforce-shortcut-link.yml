@@ -42,6 +42,8 @@ jobs:
                   ACCEPT_ISSUE: ${{ inputs.accept-github-issue }}
                   GH_TOKEN: ${{ github.token }}
                   REPO: ${{ github.repository }}
+                  # Caller's repository visibility: "false" for a public repository.
+                  REPO_PRIVATE: ${{ github.event.repository.private }}
               run: |
                   # Documented escape hatch: label the PR to waive the check.
                   if [[ ",$PR_LABELS," == *",$ALLOW_LABEL,"* ]]; then
@@ -58,16 +60,34 @@ jobs:
                     exit 0
                   fi
 
+                  # Succeeds when one of the given numbers is an issue (not a PR) of this repository.
+                  accept_issue_in() {
+                    local n
+                    for n in $1; do
+                      if gh api "repos/$REPO/issues/$n" --jq '(.number != null) and (.pull_request == null)' 2>/dev/null | grep -qx true; then
+                        echo "Linked GitHub issue #$n found."
+                        return 0
+                      fi
+                    done
+                    return 1
+                  }
+
                   if [[ "$ACCEPT_ISSUE" == "true" ]]; then
                     # Candidates: "#123", "closes #123", ".../issues/123", branch "issue-123".
                     nums=$(printf '%s\n' "$blob" | grep -oiE "(#|/issues/|issue-)[0-9]+" | grep -oE "[0-9]+" | sort -un | head -n 20 || true)
-                    for n in $nums; do
-                      # Must be an issue (not a PR) of this repository.
-                      if gh api "repos/$REPO/issues/$n" --jq '(.number != null) and (.pull_request == null)' 2>/dev/null | grep -qx true; then
-                        echo "Linked GitHub issue #$n found."
-                        exit 0
-                      fi
-                    done
+                    if accept_issue_in "$nums"; then
+                      exit 0
+                    fi
+                  fi
+
+                  # Public repository (DEC-W2V35-REG-03): "Closes #N", "Fixes #N" or "Resolves #N"
+                  # in the PR body, pointing to an issue of this repository, satisfies the check.
+                  # Private repositories still require a Shortcut story.
+                  if [[ "$REPO_PRIVATE" == "false" ]]; then
+                    nums=$(printf '%s\n' "$PR_BODY" | grep -oiE "(^|[^[:alnum:]_])(closes|fixes|resolves)[[:space:]]+#[0-9]+" | grep -oE "[0-9]+$" | sort -un | head -n 20 || true)
+                    if accept_issue_in "$nums"; then
+                      exit 0
+                    fi
                   fi
 
                   if [[ "$ACCEPT_ISSUE" == "true" ]]; then
@@ -81,5 +101,9 @@ jobs:
                   echo "  - branch name:  feat/sc-1234-short-description"
                   echo "  - PR title:     feat(x): ... [sc-1234]"
                   echo "  - PR body:      the story id (sc-1234) or its shortcut.com URL"
+                  if [[ "$REPO_PRIVATE" == "false" ]]; then
+                    echo "Public repository: 'Closes #123', 'Fixes #123' or 'Resolves #123' in the PR body"
+                    echo "also works, when #123 is an issue (not a PR) of this repository."
+                  fi
                   echo "Genuinely story-less PR? Add the '$ALLOW_LABEL' label to waive."
                   exit 1
