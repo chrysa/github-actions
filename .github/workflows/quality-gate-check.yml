@@ -10,10 +10,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-gate-check-${{ github.ref }}
-  # Never cancel a push run: enrolment on push is read at the tip before the push, so a
-  # cancelled run would leave that push without a verdict while the next one reads the
-  # already-pushed state. PR runs are still superseded by newer pushes to the PR.
+  # Push runs get one group per commit, so no push run is ever cancelled or dropped while
+  # pending: each push gets its own verdict. PR runs are superseded by newer pushes.
+  group: quality-gate-check-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -26,15 +25,15 @@ jobs:
       # the PR: a PR that deletes its own `.quality-gate.json` or `quality-gate-verify`
       # target must not switch its own gate off. It runs BEFORE the PR checkout, in an
       # empty workspace, so no PR-controlled path or symlink can steer it.
-      # Target revision:
+      # Revisions read (each pinned at checkout, its SHA logged):
       # - pull_request: the PR's base commit; merge_group: the queue's base commit;
-      # - push to the default branch, develop or main: the tip before the push, so a
-      #   merge that removes the config cannot skip its own run;
-      # - push to any other branch (a feature branch can drop the config in its own
-      #   history), a tag, a brand-new branch, workflow_dispatch, ...: the default
-      #   branch's tip, pinned at checkout; the enrolment step logs the SHA it read.
-      # Never a commit the author of the push controls. Undeterminable = fail closed.
-      - name: Resolve the target-branch revision
+      # - push to the default branch, develop or main: the tip before the push AND the
+      #   default branch's tip; enrolled if either has the config, so neither a merge
+      #   that removes it nor a non-default branch named develop/main can skip the gate;
+      # - any other push (a feature branch can drop the config in its own history), a
+      #   tag, a brand-new branch, workflow_dispatch, ...: the default branch's tip.
+      # Never only a commit the pusher controls. Undeterminable = fail closed.
+      - name: Resolve the target-branch revisions
         id: target
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -46,36 +45,53 @@ jobs:
         run: |
           set -euo pipefail
           zero_sha=0000000000000000000000000000000000000000
+          sha_re='^[0-9a-f]{40}([0-9a-f]{24})?$'
+          fail() {
+            echo "::error::$1: gate enrolment is unknown, failing closed."
+            exit 1
+          }
+          # Functions set globals (no command substitution) so `fail` exits the step itself.
+          default_ref=""
+          set_default_ref() {
+            git check-ref-format "refs/heads/${DEFAULT_BRANCH}" || fail "No usable default branch"
+            default_ref="refs/heads/${DEFAULT_BRANCH}"
+          }
+          rev=""
+          extra=""
           case "${EVENT_NAME}" in
             pull_request | pull_request_target) rev="${PR_BASE_SHA}" ;;
             merge_group) rev="${MERGE_GROUP_BASE_SHA}" ;;
             push)
-              rev=""
               case "${PUSH_REF}" in
                 "refs/heads/${DEFAULT_BRANCH}" | refs/heads/develop | refs/heads/main)
-                  # An empty "before" is abnormal on a push: keep a non-SHA so it fails closed.
-                  if [ "${PUSH_BEFORE}" != "${zero_sha}" ]; then
+                  if [ "${PUSH_BEFORE}" = "${zero_sha}" ]; then
+                    set_default_ref
+                    rev="${default_ref}"
+                  else
+                    # An empty "before" is abnormal on a push: keep a non-SHA so it fails closed.
                     rev="${PUSH_BEFORE:-missing}"
+                    set_default_ref
+                    extra="${default_ref}"
                   fi
+                  ;;
+                *)
+                  set_default_ref
+                  rev="${default_ref}"
                   ;;
               esac
               ;;
-            *) rev="" ;;
+            *)
+              set_default_ref
+              rev="${default_ref}"
+              ;;
           esac
-          if [ -z "${rev}" ] && [[ "${EVENT_NAME}" != pull_request* && "${EVENT_NAME}" != merge_group ]]; then
-            if ! git check-ref-format "refs/heads/${DEFAULT_BRANCH}"; then
-              echo "::error::No usable default branch: gate enrolment is unknown, failing closed."
-              exit 1
-            fi
-            echo "rev=refs/heads/${DEFAULT_BRANCH}" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [[ "${rev}" != refs/heads/* ]] && ! [[ "${rev}" =~ ${sha_re} ]]; then
+            fail "No target-branch revision for this event"
           fi
-          # A full commit SHA and nothing else (bash `=~` anchors on the whole value).
-          if ! [[ "${rev}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-            echo "::error::No target-branch revision for this event: gate enrolment is unknown, failing closed."
-            exit 1
-          fi
-          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+          {
+            echo "rev=${rev}"
+            echo "extra=${extra}"
+          } >> "$GITHUB_OUTPUT"
       - name: Fetch the target-branch gate enrolment
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,42 +101,66 @@ jobs:
           sparse-checkout: .quality-gate.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: Fetch the default-branch gate enrolment (push to a protected branch)
+        if: ${{ steps.target.outputs.extra != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.extra }}
+          path: .quality-gate-default
+          fetch-depth: 1
+          sparse-checkout: .quality-gate.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Decide gate enrolment from the target branch
         id: enrolment
         env:
           TARGET_REV: ${{ steps.target.outputs.rev }}
           BASE_DIR: .quality-gate-base
+          EXTRA_REV: ${{ steps.target.outputs.extra }}
+          EXTRA_DIR: .quality-gate-default
         run: |
           set -euo pipefail
-          # The side clone must be its own repository: `git -C` must never climb to a parent.
-          if [ -L "${BASE_DIR}" ] || [ ! -d "${BASE_DIR}" ] \
-            || [ "$(git -C "${BASE_DIR}" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "${BASE_DIR}" && pwd -P)" ]; then
-            echo "::error::The target-branch checkout is missing or not a repository: gate enrolment is unknown, failing closed."
+          fail() {
+            echo "::error::$1: gate enrolment is unknown, failing closed."
             exit 1
+          }
+          # Sets `found` to true/false for one side checkout; exits the step on any doubt.
+          # Functions set globals (no command substitution) so `fail` exits the step itself.
+          found=""
+          has_config() {
+            local dir="$1" rev="$2" head
+            # The side clone must be its own repository: `git -C` must never climb to a parent.
+            if [ -L "${dir}" ] || [ ! -d "${dir}" ] \
+              || [ "$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "${dir}" && pwd -P)" ]; then
+              fail "The checkout ${dir} is missing or not a repository"
+            fi
+            if ! head="$(git -C "${dir}" rev-parse --verify --quiet "HEAD^{commit}")"; then
+              fail "The checkout ${dir} has no commit"
+            fi
+            # A SHA target must be exactly what was checked out; a branch ref is taken as fetched.
+            if [[ "${rev}" != refs/heads/* ]] && [ "${head}" != "${rev}" ]; then
+              fail "Checked-out ${head} is not the target revision ${rev}"
+            fi
+            if git -C "${dir}" cat-file -e "${head}:.quality-gate.json" 2>/dev/null; then
+              git -C "${dir}" show "${head}:.quality-gate.json" >/dev/null
+              echo "::notice::.quality-gate.json found at ${rev} (${head})."
+              found=true
+            else
+              echo "::notice::No .quality-gate.json at ${rev} (${head})."
+              found=false
+            fi
+          }
+          has_config "${BASE_DIR}" "${TARGET_REV}"
+          enrolled="${found}"
+          if [ -n "${EXTRA_REV}" ]; then
+            has_config "${EXTRA_DIR}" "${EXTRA_REV}"
+            if [ "${found}" = true ]; then
+              enrolled=true
+            fi
+            rm -r -- "${EXTRA_DIR}"
           fi
-          # The checked-out commit must be the one asked for: a fetch problem must never
-          # read as "not enrolled". A default-branch ref is taken as fetched.
-          if ! head="$(git -C "${BASE_DIR}" rev-parse --verify --quiet "HEAD^{commit}")"; then
-            echo "::error::The target-branch checkout has no commit: gate enrolment is unknown, failing closed."
-            exit 1
-          fi
-          case "${TARGET_REV}" in
-            refs/heads/*) ;;
-            *)
-              if [ "${head}" != "${TARGET_REV}" ]; then
-                echo "::error::Checked-out ${head} is not the target revision ${TARGET_REV}: failing closed."
-                exit 1
-              fi
-              ;;
-          esac
-          if git -C "${BASE_DIR}" cat-file -e "${head}:.quality-gate.json" 2>/dev/null; then
-            git -C "${BASE_DIR}" show "${head}:.quality-gate.json" >/dev/null
-            echo "enrolled=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::.quality-gate.json is on the target branch (${TARGET_REV} at ${head}): the quality gate is enforced."
-          else
-            echo "enrolled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No .quality-gate.json on the target branch (${TARGET_REV} at ${head}): repo not enrolled, gate skipped."
-          fi
+          echo "enrolled=${enrolled}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Quality gate enrolment: ${enrolled}."
           rm -r -- "${BASE_DIR}"
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

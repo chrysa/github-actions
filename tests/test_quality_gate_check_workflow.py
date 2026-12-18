@@ -73,19 +73,41 @@ class TestWorkflowShape:
         names = [step.get("name") for step in _steps()]
         assert names.index("Decide gate enrolment from the target branch") < names.index("Checkout code")
 
-    def test_push_runs_are_never_cancelled(self) -> None:
-        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-        assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name != 'push' }}"
+    def test_push_runs_are_never_cancelled_nor_dropped(self) -> None:
+        # One group per pushed commit: no pending push run is replaced by a newer one.
+        concurrency = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["concurrency"]
+        assert concurrency["group"] == (
+            "quality-gate-check-${{ github.event_name == 'push' && github.sha || github.ref }}"
+        )
+        assert concurrency["cancel-in-progress"] == "${{ github.event_name != 'push' }}"
 
     def test_every_checkout_drops_credentials(self) -> None:
         checkouts = [s for s in _steps() if str(s.get("uses", "")).startswith("actions/checkout@")]
-        assert len(checkouts) == 2
+        assert len(checkouts) == 3
         assert all(s["with"]["persist-credentials"] is False for s in checkouts)
 
-    def test_enrolment_checkout_is_pinned_to_the_target_revision(self) -> None:
-        side = [s for s in _steps() if s.get("with", {}).get("path") == ".quality-gate-base"]
+    @pytest.mark.parametrize(
+        ("path", "ref"),
+        [
+            (".quality-gate-base", "${{ steps.target.outputs.rev }}"),
+            (".quality-gate-default", "${{ steps.target.outputs.extra }}"),
+        ],
+    )
+    def test_side_checkouts_are_pinned_to_the_resolved_revisions(self, path: str, ref: str) -> None:
+        side = [s for s in _steps() if s.get("with", {}).get("path") == path]
         assert len(side) == 1
-        assert side[0]["with"]["ref"] == "${{ steps.target.outputs.rev }}"
+        assert side[0]["with"]["ref"] == ref
+
+    def test_target_step_receives_the_event_values_from_github(self) -> None:
+        env = next(s for s in _steps() if s.get("id") == "target")["env"]
+        assert env == {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "PR_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+            "PUSH_BEFORE": "${{ github.event.before }}",
+            "MERGE_GROUP_BASE_SHA": "${{ github.event.merge_group.base_sha }}",
+            "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+            "PUSH_REF": "${{ github.ref }}",
+        }
 
     def test_pr_code_runs_only_for_enrolled_repos(self) -> None:
         steps = _steps()
@@ -116,31 +138,34 @@ class TestTargetRevision:
         return _run_step("target", tmp_path, env)
 
     @pytest.mark.parametrize(
-        ("event", "values", "expected"),
+        ("event", "values", "rev", "extra"),
         [
-            ("pull_request", {"base": BASE_SHA}, BASE_SHA),
-            ("pull_request_target", {"base": BASE_SHA}, BASE_SHA),
-            # Push to the default branch, develop or main: the tip before the push.
-            ("push", {"ref": "refs/heads/trunk", "before": BEFORE_SHA}, BEFORE_SHA),
-            ("push", {"ref": "refs/heads/develop", "before": BEFORE_SHA}, BEFORE_SHA),
-            ("push", {"ref": "refs/heads/main", "before": BEFORE_SHA}, BEFORE_SHA),
-            ("merge_group", {"merge_base": MERGE_BASE_SHA}, MERGE_BASE_SHA),
-            # A feature branch can drop the config in its own history: read the default branch.
-            ("push", {"ref": "refs/heads/feat/x", "before": BEFORE_SHA}, DEFAULT_REF),
-            ("push", {"ref": "refs/heads/develop-old", "before": BEFORE_SHA}, DEFAULT_REF),
-            ("push", {"ref": "refs/tags/v1.0.0", "before": BEFORE_SHA}, DEFAULT_REF),
-            # Brand-new protected branch: no "before", read the default branch.
-            ("push", {"ref": "refs/heads/develop", "before": ZERO_SHA}, DEFAULT_REF),
-            ("push", {}, DEFAULT_REF),
-            ("workflow_dispatch", {}, DEFAULT_REF),
+            ("pull_request", {"base": BASE_SHA}, BASE_SHA, ""),
+            ("pull_request_target", {"base": BASE_SHA}, BASE_SHA, ""),
+            ("merge_group", {"merge_base": MERGE_BASE_SHA}, MERGE_BASE_SHA, ""),
+            # Push to the default branch, develop or main: the tip before the push AND the
+            # default branch (a non-default branch named develop/main cannot skip the gate).
+            ("push", {"ref": "refs/heads/trunk", "before": BEFORE_SHA}, BEFORE_SHA, DEFAULT_REF),
+            ("push", {"ref": "refs/heads/develop", "before": BEFORE_SHA}, BEFORE_SHA, DEFAULT_REF),
+            ("push", {"ref": "refs/heads/main", "before": BEFORE_SHA}, BEFORE_SHA, DEFAULT_REF),
+            # A feature branch can drop the config in its own history: default branch only.
+            ("push", {"ref": "refs/heads/feat/x", "before": BEFORE_SHA}, DEFAULT_REF, ""),
+            ("push", {"ref": "refs/heads/develop-old", "before": BEFORE_SHA}, DEFAULT_REF, ""),
+            ("push", {"ref": "refs/tags/develop", "before": BEFORE_SHA}, DEFAULT_REF, ""),
+            ("push", {"ref": "refs/tags/v1.0.0", "before": BEFORE_SHA}, DEFAULT_REF, ""),
+            # Brand-new branch (no "before"): default branch only.
+            ("push", {"ref": "refs/heads/develop", "before": ZERO_SHA}, DEFAULT_REF, ""),
+            ("push", {"ref": "refs/heads/trunk", "before": ZERO_SHA}, DEFAULT_REF, ""),
+            ("push", {}, DEFAULT_REF, ""),
+            ("workflow_dispatch", {}, DEFAULT_REF, ""),
         ],
     )
-    def test_revision_per_event(
-        self, tmp_path: pathlib.Path, event: str, values: dict[str, str], expected: str
+    def test_revisions_per_event(
+        self, tmp_path: pathlib.Path, event: str, values: dict[str, str], rev: str, extra: str
     ) -> None:
         code, _, outputs = self._resolve(tmp_path, event, **values)
         assert code == 0
-        assert outputs == f"rev={expected}\n"
+        assert outputs == f"rev={rev}\nextra={extra}\n"
 
     @pytest.mark.parametrize(
         ("event", "values"),
@@ -156,6 +181,10 @@ class TestTargetRevision:
             ("push", {"before": ZERO_SHA, "default": ""}),
             ("workflow_dispatch", {"default": "bad..name"}),
             ("workflow_dispatch", {"default": "dev\nrev=evil"}),
+            # Glob characters in the default branch name are refused, never matched.
+            ("push", {"ref": "refs/heads/feat", "before": BEFORE_SHA, "default": "feat*"}),
+            ("push", {"ref": "refs/heads/main", "before": BEFORE_SHA, "default": "[m]ain"}),
+            ("workflow_dispatch", {"default": "?"}),
         ],
     )
     def test_undeterminable_revision_fails_closed(
@@ -166,9 +195,11 @@ class TestTargetRevision:
         assert outputs == ""
 
 
-def _target_clone(tmp_path: pathlib.Path, *, with_config: bool) -> tuple[pathlib.Path, str]:
-    """Workspace holding the side clone of the target commit, as actions/checkout leaves it."""
-    upstream = tmp_path / "upstream"
+def _target_clone(
+    tmp_path: pathlib.Path, *, with_config: bool, side: str = ".quality-gate-base"
+) -> tuple[pathlib.Path, str]:
+    """Workspace holding a side clone of a target commit, as actions/checkout leaves it."""
+    upstream = tmp_path / f"upstream{side}"
     upstream.mkdir()
     _git("init", "-q", "-b", "develop", cwd=upstream)
     (upstream / "README.md").write_text("repo\n", encoding="utf-8")
@@ -177,15 +208,52 @@ def _target_clone(tmp_path: pathlib.Path, *, with_config: bool) -> tuple[pathlib
     _git("add", "-A", cwd=upstream)
     _git("commit", "-q", "-m", "init", cwd=upstream)
     workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    _git("clone", "-q", str(upstream), str(workspace / ".quality-gate-base"), cwd=tmp_path)
+    workspace.mkdir(exist_ok=True)
+    _git("clone", "-q", str(upstream), str(workspace / side), cwd=tmp_path)
     return workspace, _git("rev-parse", "HEAD", cwd=upstream)
 
 
 class TestEnrolment:
     @staticmethod
-    def _enrol(workspace: pathlib.Path, rev: str) -> tuple[int, str, str]:
-        return _run_step("enrolment", workspace, {"TARGET_REV": rev, "BASE_DIR": ".quality-gate-base"})
+    def _enrol(workspace: pathlib.Path, rev: str, extra: str = "") -> tuple[int, str, str]:
+        env = {
+            "TARGET_REV": rev,
+            "BASE_DIR": ".quality-gate-base",
+            "EXTRA_REV": extra,
+            "EXTRA_DIR": ".quality-gate-default",
+        }
+        return _run_step("enrolment", workspace, env)
+
+    @pytest.mark.parametrize(
+        ("before_has_config", "default_has_config", "expected"),
+        [
+            (True, True, "true"),
+            (True, False, "true"),  # a merge removed the config: still enforced
+            (False, True, "true"),  # a non-default develop/main dropped it: still enforced
+            (False, False, "false"),
+        ],
+    )
+    def test_protected_push_is_enrolled_if_either_side_has_the_config(
+        self, tmp_path: pathlib.Path, before_has_config: bool, default_has_config: bool, expected: str
+    ) -> None:
+        workspace, rev = _target_clone(tmp_path, with_config=before_has_config)
+        _target_clone(tmp_path, with_config=default_has_config, side=".quality-gate-default")
+        code, _, outputs = self._enrol(workspace, rev, DEFAULT_REF)
+        assert code == 0
+        assert outputs == f"enrolled={expected}\n"
+        assert not (workspace / ".quality-gate-base").exists()
+        assert not (workspace / ".quality-gate-default").exists()
+
+    def test_protected_push_without_the_default_checkout_fails_closed(self, tmp_path: pathlib.Path) -> None:
+        workspace, rev = _target_clone(tmp_path, with_config=True)
+        code, _, outputs = self._enrol(workspace, rev, DEFAULT_REF)
+        assert code != 0
+        assert outputs == ""
+
+    def test_the_commit_read_is_logged(self, tmp_path: pathlib.Path) -> None:
+        workspace, rev = _target_clone(tmp_path, with_config=True)
+        _, stdout, _ = self._enrol(workspace, rev)
+        assert f"({rev})" in stdout
 
     def test_config_on_target_branch_enrols(self, tmp_path: pathlib.Path) -> None:
         workspace, rev = _target_clone(tmp_path, with_config=True)
