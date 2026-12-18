@@ -74,10 +74,10 @@ class TestWorkflowShape:
         assert names.index("Decide gate enrolment from the target branch") < names.index("Checkout code")
 
     def test_push_runs_are_never_cancelled_nor_dropped(self) -> None:
-        # One group per pushed commit: no pending push run is replaced by a newer one.
+        # One group per push run: no pending push run is replaced, even for the same commit.
         concurrency = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["concurrency"]
         assert concurrency["group"] == (
-            "quality-gate-check-${{ github.event_name == 'push' && github.sha || github.ref }}"
+            "quality-gate-check-${{ github.event_name == 'push' && github.run_id || github.ref }}"
         )
         assert concurrency["cancel-in-progress"] == "${{ github.event_name != 'push' }}"
 
