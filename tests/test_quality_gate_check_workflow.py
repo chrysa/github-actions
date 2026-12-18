@@ -73,6 +73,10 @@ class TestWorkflowShape:
         names = [step.get("name") for step in _steps()]
         assert names.index("Decide gate enrolment from the target branch") < names.index("Checkout code")
 
+    def test_push_runs_are_never_cancelled(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name != 'push' }}"
+
     def test_every_checkout_drops_credentials(self) -> None:
         checkouts = [s for s in _steps() if str(s.get("uses", "")).startswith("actions/checkout@")]
         assert len(checkouts) == 2

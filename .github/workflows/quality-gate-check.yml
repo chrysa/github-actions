@@ -11,7 +11,10 @@ permissions:
 
 concurrency:
   group: quality-gate-check-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a push run: enrolment on push is read at the tip before the push, so a
+  # cancelled run would leave that push without a verdict while the next one reads the
+  # already-pushed state. PR runs are still superseded by newer pushes to the PR.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   quality-gate:
@@ -101,10 +104,10 @@ jobs:
           if git -C "${BASE_DIR}" cat-file -e "${head}:.quality-gate.json" 2>/dev/null; then
             git -C "${BASE_DIR}" show "${head}:.quality-gate.json" >/dev/null
             echo "enrolled=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::.quality-gate.json is on the target branch (${TARGET_REV}): the quality gate is enforced."
+            echo "::notice::.quality-gate.json is on the target branch (${TARGET_REV} at ${head}): the quality gate is enforced."
           else
             echo "enrolled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No .quality-gate.json on the target branch (${TARGET_REV}): repo not enrolled, gate skipped."
+            echo "::notice::No .quality-gate.json on the target branch (${TARGET_REV} at ${head}): repo not enrolled, gate skipped."
           fi
           rm -r -- "${BASE_DIR}"
       - name: Checkout code
