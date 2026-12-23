@@ -2,7 +2,10 @@ version: 2
 updates:
     # ═══ GitHub Actions (all repos) ═══
     - package-ecosystem: github-actions
-      directory: .github/workflows/
+      directories:
+          - .github/workflows/
+          # Composite actions (<name>/action.yml): pinned by SHA, so they need updates too.
+          - /*
       assignees:
           - chrysa
       reviewers:

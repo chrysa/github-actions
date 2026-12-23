@@ -34,20 +34,20 @@ runs:
     working-directory: ${{ inputs.working-directory }}
   - if: always()
     name: Upload test results
-    uses: actions/upload-artifact@v7
+    uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
     with:
       name: test-results-${{ inputs.python-version }}
       path: ${{ inputs.working-directory }}/reports/
   - if: always() && inputs.python-version == inputs.latest-python
     name: Publish test results to PR
-    uses: EnricoMi/publish-unit-test-result-action@v2
+    uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
     with:
       check_name: pytest
       comment_title: Test Results
       files: ${{ inputs.working-directory }}/reports/junit.xml
   - if: inputs.python-version == inputs.latest-python
     name: Upload coverage to Codecov
-    uses: codecov/codecov-action@v6
+    uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v6.0.2
     with:
       fail_ci_if_error: false
       files: ${{ inputs.working-directory }}/reports/coverage.xml
