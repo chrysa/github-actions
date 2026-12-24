@@ -11,7 +11,7 @@ name: Setup Python
 runs:
   steps:
   - name: Set up Python ${{ inputs.python-version }}
-    uses: actions/setup-python@v6
+    uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
     with:
       cache: ${{ inputs.cache }}
       python-version: ${{ inputs.python-version }}
