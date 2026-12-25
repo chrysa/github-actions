@@ -77,7 +77,7 @@ class TestWorkflowShape:
         # One group per push run: no pending push run is replaced, even for the same commit.
         concurrency = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["concurrency"]
         assert concurrency["group"] == (
-            "quality-gate-check-${{ github.event_name == 'push' && github.run_id || github.ref }}"
+            "reusable-quality-gate-check-${{ github.event_name == 'push' && github.run_id || github.ref }}"
         )
         assert concurrency["cancel-in-progress"] == "${{ github.event_name != 'push' }}"
 

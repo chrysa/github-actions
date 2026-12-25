@@ -13,7 +13,7 @@ concurrency:
   # Push runs get one group per run (GitHub keeps one pending run per group, even without
   # cancel-in-progress), so no push run is ever cancelled or dropped while pending: each
   # push gets its own verdict. PR runs are superseded by newer pushes to the PR.
-  group: quality-gate-check-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  group: reusable-quality-gate-check-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
