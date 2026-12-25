@@ -5,13 +5,16 @@ on:
   workflow_call:
 
 permissions:
-  checks: write
+  # Read-only: no step writes a check or a commit status, and `uv sync`/`make`
+  # run code from the PR, which must not get a token able to fake a green gate.
   contents: read
-  statuses: write
 
 concurrency:
-  group: reusable-quality-gate-check-${{ github.ref }}
-  cancel-in-progress: true
+  # Push runs get one group per run (GitHub keeps one pending run per group, even without
+  # cancel-in-progress), so no push run is ever cancelled or dropped while pending: each
+  # push gets its own verdict. PR runs are superseded by newer pushes to the PR.
+  group: reusable-quality-gate-check-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   quality-gate:
@@ -19,10 +22,154 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Gate enrolment (DEC-GA-QG-ONBOARD-01) is read from the TARGET branch, never from
+      # the PR: a PR that deletes its own `.quality-gate.json` or `quality-gate-verify`
+      # target must not switch its own gate off. It runs BEFORE the PR checkout, in an
+      # empty workspace, so no PR-controlled path or symlink can steer it.
+      # Revisions read (each pinned at checkout, its SHA logged):
+      # - pull_request: the PR's base commit; merge_group: the queue's base commit;
+      # - push to the default branch, develop or main: the tip before the push AND the
+      #   default branch's tip; enrolled if either has the config, so neither a merge
+      #   that removes it nor a non-default branch named develop/main can skip the gate;
+      # - any other push (a feature branch can drop the config in its own history), a
+      #   tag, a brand-new branch, workflow_dispatch, ...: the default branch's tip.
+      # Never only a commit the pusher controls. Undeterminable = fail closed.
+      - name: Resolve the target-branch revisions
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PUSH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          zero_sha=0000000000000000000000000000000000000000
+          sha_re='^[0-9a-f]{40}([0-9a-f]{24})?$'
+          fail() {
+            echo "::error::$1: gate enrolment is unknown, failing closed."
+            exit 1
+          }
+          # Functions set globals (no command substitution) so `fail` exits the step itself.
+          default_ref=""
+          set_default_ref() {
+            git check-ref-format "refs/heads/${DEFAULT_BRANCH}" || fail "No usable default branch"
+            default_ref="refs/heads/${DEFAULT_BRANCH}"
+          }
+          rev=""
+          extra=""
+          case "${EVENT_NAME}" in
+            pull_request | pull_request_target) rev="${PR_BASE_SHA}" ;;
+            merge_group) rev="${MERGE_GROUP_BASE_SHA}" ;;
+            push)
+              case "${PUSH_REF}" in
+                "refs/heads/${DEFAULT_BRANCH}" | refs/heads/develop | refs/heads/main)
+                  if [ "${PUSH_BEFORE}" = "${zero_sha}" ]; then
+                    set_default_ref
+                    rev="${default_ref}"
+                  else
+                    # An empty "before" is abnormal on a push: keep a non-SHA so it fails closed.
+                    rev="${PUSH_BEFORE:-missing}"
+                    set_default_ref
+                    extra="${default_ref}"
+                  fi
+                  ;;
+                *)
+                  set_default_ref
+                  rev="${default_ref}"
+                  ;;
+              esac
+              ;;
+            *)
+              set_default_ref
+              rev="${default_ref}"
+              ;;
+          esac
+          if [[ "${rev}" != refs/heads/* ]] && ! [[ "${rev}" =~ ${sha_re} ]]; then
+            fail "No target-branch revision for this event"
+          fi
+          {
+            echo "rev=${rev}"
+            echo "extra=${extra}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Fetch the target-branch gate enrolment
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.rev }}
+          path: .quality-gate-base
+          fetch-depth: 1
+          sparse-checkout: .quality-gate.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Fetch the default-branch gate enrolment (push to a protected branch)
+        if: ${{ steps.target.outputs.extra != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.extra }}
+          path: .quality-gate-default
+          fetch-depth: 1
+          sparse-checkout: .quality-gate.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Decide gate enrolment from the target branch
+        id: enrolment
+        env:
+          TARGET_REV: ${{ steps.target.outputs.rev }}
+          BASE_DIR: .quality-gate-base
+          EXTRA_REV: ${{ steps.target.outputs.extra }}
+          EXTRA_DIR: .quality-gate-default
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$1: gate enrolment is unknown, failing closed."
+            exit 1
+          }
+          # Sets `found` to true/false for one side checkout; exits the step on any doubt.
+          # Functions set globals (no command substitution) so `fail` exits the step itself.
+          found=""
+          has_config() {
+            local dir="$1" rev="$2" head
+            # The side clone must be its own repository: `git -C` must never climb to a parent.
+            if [ -L "${dir}" ] || [ ! -d "${dir}" ] \
+              || [ "$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "${dir}" && pwd -P)" ]; then
+              fail "The checkout ${dir} is missing or not a repository"
+            fi
+            if ! head="$(git -C "${dir}" rev-parse --verify --quiet "HEAD^{commit}")"; then
+              fail "The checkout ${dir} has no commit"
+            fi
+            # A SHA target must be exactly what was checked out; a branch ref is taken as fetched.
+            if [[ "${rev}" != refs/heads/* ]] && [ "${head}" != "${rev}" ]; then
+              fail "Checked-out ${head} is not the target revision ${rev}"
+            fi
+            if git -C "${dir}" cat-file -e "${head}:.quality-gate.json" 2>/dev/null; then
+              git -C "${dir}" show "${head}:.quality-gate.json" >/dev/null
+              echo "::notice::.quality-gate.json found at ${rev} (${head})."
+              found=true
+            else
+              echo "::notice::No .quality-gate.json at ${rev} (${head})."
+              found=false
+            fi
+          }
+          has_config "${BASE_DIR}" "${TARGET_REV}"
+          enrolled="${found}"
+          if [ -n "${EXTRA_REV}" ]; then
+            has_config "${EXTRA_DIR}" "${EXTRA_REV}"
+            if [ "${found}" = true ]; then
+              enrolled=true
+            fi
+            rm -r -- "${EXTRA_DIR}"
+          fi
+          echo "enrolled=${enrolled}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Quality gate enrolment: ${enrolled}."
+          rm -r -- "${BASE_DIR}"
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: ${{ steps.enrolment.outputs.enrolled == 'true' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
       # `cache: npm` errors out ("Dependencies lock file is not found") on every repo
@@ -30,6 +177,7 @@ jobs:
       # continue-on-error, but it prints a red ##[error] in the log of a passing gate,
       # which is how a real failure gets missed. Cache only when there is a lockfile.
       - name: Detect a JS lockfile
+        if: ${{ steps.enrolment.outputs.enrolled == 'true' }}
         id: js
         run: |
           if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ] || [ -f yarn.lock ]; then
@@ -38,12 +186,24 @@ jobs:
             echo "cache=" >> "$GITHUB_OUTPUT"
           fi
       - name: Set up Node.js (if needed)
+        if: ${{ steps.enrolment.outputs.enrolled == 'true' }}
         continue-on-error: true
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: ${{ steps.js.outputs.cache }}
+      # uv path: only when the repo commits a uv.lock (skipped otherwise).
+      - name: Set up uv (if uv.lock)
+        if: ${{ steps.enrolment.outputs.enrolled == 'true' && hashFiles('uv.lock') != '' }}
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install Python dependencies (uv, locked)
+        if: ${{ steps.enrolment.outputs.enrolled == 'true' && hashFiles('uv.lock') != '' }}
+        run: |
+          uv sync --locked --no-build
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Repos without uv.lock keep the previous behaviour (pip install below).
       - name: Install dependencies
+        if: ${{ steps.enrolment.outputs.enrolled == 'true' }}
         # pyproject.toml is the canonical source (requirements*.txt is only a generated
         # export, and the standard proscribes it). Installing the project with its
         # quality extras is what puts pytest/ruff/mypy/detect-secrets on PATH — without
@@ -59,7 +219,9 @@ jobs:
           # a tree fails on setuptools flat-layout auto-discovery ("Multiple top-level
           # packages discovered"), and the gate reports a regression that is really "this
           # repo was never installable". Only install when the project declares itself.
-          if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
+          if [ -f uv.lock ]; then
+            echo "::debug::uv.lock present - project installed by 'uv sync --locked'"
+          elif [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then
             pip install -e ".[dev]" \
               || pip install -e ".[test,lint,typecheck]" \
               || pip install -e .
@@ -82,14 +244,29 @@ jobs:
           if [ -f package.json ] && [ -f package-lock.json ]; then npm ci; fi
       - name: Run quality gate verification
         id: quality-gate
-        # A repo with no quality-gate-verify target is not onboarded yet — that is not a
-        # regression, so it must not fail the gate.
+        # Enrolment comes from the target branch (step above). An enrolled repo whose
+        # `make -n quality-gate-verify` fails (target removed, renamed, broken Makefile)
+        # fails the job: it never falls back to a green skip.
+        env:
+          ENROLLED: ${{ steps.enrolment.outputs.enrolled }}
         run: |
-          if make -n quality-gate-verify >/dev/null 2>&1; then
-            make quality-gate-verify
-          else
-            echo "::notice::No 'quality-gate-verify' target found - skipping gate (repo not onboarded)."
+          set -euo pipefail
+          case "${ENROLLED}" in
+            true) ;;
+            false)
+              echo "::notice::Repo not enrolled on the target branch - quality gate skipped."
+              exit 0
+              ;;
+            *)
+              echo "::error::Gate enrolment is undetermined ('${ENROLLED}'), failing closed."
+              exit 1
+              ;;
+          esac
+          if ! make -n quality-gate-verify >/dev/null 2>&1; then
+            echo "::error::.quality-gate.json is on the target branch but 'make -n quality-gate-verify' fails. Restore the target (shared-standards makefiles/quality-gate.Makefile)."
+            exit 1
           fi
+          make quality-gate-verify
       - name: Report quality gate status
         if: always()
         run: |
