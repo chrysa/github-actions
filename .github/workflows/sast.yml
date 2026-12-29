@@ -25,7 +25,7 @@ on:
                 type: string
                 default: "HIGH,CRITICAL"
             runner:
-                description: Runner label. Pass a self-hosted label only once such a runner is registered: a job without one waits 24 h, then fails.
+                description: Runner label. Use a self-hosted label only once that runner is registered, or the job waits 24 h and fails.
                 required: false
                 type: string
                 default: ubuntu-latest
