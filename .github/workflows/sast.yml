@@ -25,10 +25,10 @@ on:
                 type: string
                 default: "HIGH,CRITICAL"
             runner:
-                description: Runner label (self-hosted default; public repos override).
+                description: Runner label. Pass a self-hosted label only once such a runner is registered: a job without one waits 24 h, then fails.
                 required: false
                 type: string
-                default: chrysa-arc
+                default: ubuntu-latest
 
 concurrency:
   group: reusable-sast-${{ github.ref }}
@@ -37,7 +37,7 @@ concurrency:
 jobs:
     bandit:
         name: Python SAST (Bandit)
-        runs-on: ${{ inputs.runner || 'chrysa-arc' }}
+        runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
         timeout-minutes: 15
         permissions:
             contents: read
@@ -53,15 +53,16 @@ jobs:
                   BANDIT_SEVERITY: ${{ inputs.bandit-severity }}
               run: |
                   python -m pip install 'bandit[toml]'
+                  read -ra source_dirs <<< "$SOURCE_DIRS"
                   if grep -q '^\[tool.bandit\]' pyproject.toml 2>/dev/null; then
-                      bandit -c pyproject.toml -r $SOURCE_DIRS "$BANDIT_SEVERITY"
+                      bandit -c pyproject.toml -r "${source_dirs[@]}" "$BANDIT_SEVERITY"
                   else
-                      bandit -r $SOURCE_DIRS "$BANDIT_SEVERITY"
+                      bandit -r "${source_dirs[@]}" "$BANDIT_SEVERITY"
                   fi
 
     trivy-fs:
         name: Filesystem + IaC scan (Trivy)
-        runs-on: ${{ inputs.runner || 'chrysa-arc' }}
+        runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
         timeout-minutes: 15
         permissions:
             contents: read
