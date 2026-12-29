@@ -199,7 +199,13 @@ jobs:
       - name: Install Python dependencies (uv, locked)
         if: ${{ steps.enrolment.outputs.enrolled == 'true' && hashFiles('uv.lock') != '' }}
         run: |
-          uv sync --locked --no-build
+          # The gate runs pytest, mypy and ruff, which repos keep in an extra: a bare sync
+          # installs none of them, and every gate reports a regression that is a missing tool.
+          # Same order as the pip path below. A stale lock still fails on every line.
+          uv sync --locked --no-build --extra dev \
+            || uv sync --locked --no-build --extra test --extra lint --extra typecheck \
+            || uv sync --locked --no-build --extra test \
+            || uv sync --locked --no-build
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       # Repos without uv.lock keep the previous behaviour (pip install below).
       - name: Install dependencies
