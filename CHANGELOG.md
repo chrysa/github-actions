@@ -19,7 +19,7 @@
 
 - Chore: add Copilot instructions file (#5)
 
-Co-authored-by: anthony-greau <anthony.greau@gmail.com> ([`e4a173b`](e4a173be84a9502e4a1174bb122fc58e96d71f03))
+Co-authored-by: chrysa <chrysa@users.noreply.github.com> ([`e4a173b`](e4a173be84a9502e4a1174bb122fc58e96d71f03))
 
 - Chore: update CHANGELOG.md for v1.0.5 [skip ci] ([`2166540`](2166540f045379b10146536a17e8d22b116c8370))
 
