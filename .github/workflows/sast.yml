@@ -25,25 +25,25 @@ on:
                 type: string
                 default: "HIGH,CRITICAL"
             runner:
-                description: Runner label (self-hosted default; public repos override).
+                description: Runner label. Use a self-hosted label only once that runner is registered, or the job waits 24 h and fails.
                 required: false
                 type: string
-                default: chrysa-arc
+                default: ubuntu-latest
 
 concurrency:
-  group: sast-${{ github.ref }}
+  group: reusable-sast-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
     bandit:
         name: Python SAST (Bandit)
-        runs-on: ${{ inputs.runner || 'chrysa-arc' }}
+        runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
         timeout-minutes: 15
         permissions:
             contents: read
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-            - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+            - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
               with:
                   python-version: ${{ inputs.python-version }}
                   cache: pip
@@ -53,15 +53,16 @@ jobs:
                   BANDIT_SEVERITY: ${{ inputs.bandit-severity }}
               run: |
                   python -m pip install 'bandit[toml]'
+                  read -ra source_dirs <<< "$SOURCE_DIRS"
                   if grep -q '^\[tool.bandit\]' pyproject.toml 2>/dev/null; then
-                      bandit -c pyproject.toml -r $SOURCE_DIRS "$BANDIT_SEVERITY"
+                      bandit -c pyproject.toml -r "${source_dirs[@]}" "$BANDIT_SEVERITY"
                   else
-                      bandit -r $SOURCE_DIRS "$BANDIT_SEVERITY"
+                      bandit -r "${source_dirs[@]}" "$BANDIT_SEVERITY"
                   fi
 
     trivy-fs:
         name: Filesystem + IaC scan (Trivy)
-        runs-on: ${{ inputs.runner || 'chrysa-arc' }}
+        runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
         timeout-minutes: 15
         permissions:
             contents: read
