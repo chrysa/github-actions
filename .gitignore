@@ -69,6 +69,8 @@
 .claude/worktrees/
 guideline-report.html
 
+.claude-plugin-setup-report.md
+
 # prism-ai-lint: keep secrets and local config out of git
 .env
 .env.*

@@ -11,6 +11,16 @@ Reusable GitHub Actions for all chrysa repositories. Provides gitversion, python
 ## Repository Structure
 See README.md for detailed structure.
 
+## Documentation map
+- `README.md` — per-action usage & inputs (canonical reference).
+- `ARCHITECTURE.md` — component catalogue + versioning/consumption model.
+- `TRD.md` — technical requirements & design (runtime, secrets, gates, release).
+- `REQUIREMENTS.md` — REQ-TECH traceability matrix.
+- `CONSTRAINTS.md` — platform/consumption/process/standards constraints.
+- `SECURITY.md` — reporting policy + documentation-audit findings.
+- `REVIEW.md` — documentation audit (skipped docs, UNKNOWNs, debt).
+- `DECISIONS.md` — ADRs. `CHANGELOG.md` — version history.
+
 ## Development Setup
 ```bash
 make install
