@@ -17,7 +17,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["notion_sync", "shortcut_sync"]
+packages = ["commit_hygiene", "notion_sync", "shortcut_sync"]
 
 [tool.ruff]
 extend-exclude = [".claude", "scripts/quality_gate.py"]
